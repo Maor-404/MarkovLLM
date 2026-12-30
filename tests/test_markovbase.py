@@ -116,11 +116,20 @@ def test_sqlite_schema_wal_fk_and_idempotent_seed(tmp_path: Path) -> None:
     db_path = tmp_path / "markovbase.sqlite3"
     db = MarkovDatabase(db_path)
 
-    first_insert = db.seed_starter_pairs()
-    second_insert = db.seed_starter_pairs()
-    assert first_insert == 15
-    assert second_insert == 0
-    assert len(STARTER_SEED_PAIRS) == 15
+    # Default MUST be a complete blank slate (0 pre-loaded Q&A pairs)
+    assert STARTER_SEED_PAIRS == []
+    assert db.seed_starter_pairs() == 0
+    stats = db.get_public_stats()
+    assert stats["training_pairs"] == 0
+    assert stats["vocab_size"] == 0
+    assert stats["transition_count"] == 0
+    assert db.get_session_history("starter_seed") == []
+
+    # Optional explicit seed helper remains idempotent when called manually in tests
+    custom_pairs = [("alpha", "First custom reply for test."), ("beta", "Second custom reply for test.")]
+    assert db.seed_starter_pairs(custom_pairs) == 2
+    assert db.seed_starter_pairs(custom_pairs) == 0
+    assert db.get_public_stats()["training_pairs"] == 2
 
     # Inspect pragmas & tables directly
     conn = sqlite3.connect(str(db_path))
@@ -129,12 +138,6 @@ def test_sqlite_schema_wal_fk_and_idempotent_seed(tmp_path: Path) -> None:
 
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     assert {"markov_transitions", "chat_history", "training_buffer", "runtime_metadata"} <= tables
-
-    stats = db.get_public_stats()
-    assert stats["training_pairs"] == 15
-    assert stats["vocab_size"] > 50
-    assert stats["transition_count"] > 100
-    assert db.get_session_history("starter_seed") == []
 
     # FK enforcement check
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -190,15 +193,20 @@ def test_security_validation_hmac_and_rate_limits() -> None:
 
 def test_markov_engine_matching_and_anti_repetition(tmp_path: Path) -> None:
     db = MarkovDatabase(tmp_path / "mk.sqlite3")
-    db.seed_starter_pairs()
     mk = MarkovEngine(db, confidence_threshold=0.65, min_transitions=3, max_tokens=50, max_chars=400)
+
+    # Teach two phrases manually inside this isolated test DB
+    db.seed_starter_pairs([
+        ("who are you", "I am a test bot learning words manually from humans."),
+        ("what is a markov chain", "A markov chain predicts the next word from previous words."),
+    ])
 
     exact = mk.generate("who are you")
     assert exact.accepted
     assert exact.confidence >= 0.65
     assert exact.transitions >= 3
     assert len(exact.text) < 400
-    assert "MarkovBase" in exact.text or "GlorifiedMarkov" in exact.text
+    assert "test bot" in exact.text.lower() or "learning" in exact.text.lower()
 
     similar = mk.generate("what is a markov chain?")
     assert similar.accepted
@@ -245,7 +253,19 @@ def test_helper_json_validation_and_student_screening() -> None:
 async def test_router_learning_gates_queue_and_lora_rollback(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path, lora_trigger_new_pairs=16, gpu_queue_max_size=2)
     db = MarkovDatabase(cfg.db_path)
-    db.seed_starter_pairs()
+    # Seed 1 isolated phrase inside this test ONLY so we can verify Markov cache fast-path
+    db.save_interaction(
+        session_id="sess_manual_test",
+        user_message="tell me a joke",
+        assistant_reply="Why did the tiny robot giggle at the funny loop?",
+        responder="STUDENT_LM",
+        quality_score=0.95,
+        moderation_status="approved",
+        should_learn=True,
+        source="student_approved",
+    )
+    # Reset counter so Micro-LoRA triggers at 16 newly approved pairs below
+    db.set_metadata("new_pairs_since_train", "0")
     mk = MarkovEngine(db)
 
     # 1. Markov fast-path returns STUDENT_MARKOV and honest Skipped
@@ -379,7 +399,7 @@ async def test_router_learning_gates_queue_and_lora_rollback(tmp_path: Path) -> 
 
     assert student.train_calls == 1
     assert db.get_public_stats()["lora_steps"] == 0  # failed step must NOT increment
-    assert db.get_public_stats()["pending_pairs"] == 15 + 16  # restored to pending!
+    assert db.get_public_stats()["pending_pairs"] == 1 + 16  # 1 local test seed + 16 new pending pairs!
 
     # Now succeed Micro-LoRA
     student.should_fail_train = False
@@ -422,7 +442,7 @@ async def test_router_learning_gates_queue_and_lora_rollback(tmp_path: Path) -> 
 
 
 def test_fastapi_routes_websocket_and_privacy(tmp_path: Path) -> None:
-    cfg = _make_config(tmp_path)
+    cfg = _make_config(tmp_path, chat_mode="pure_markov")
     app = create_app(config=cfg, student=FakeStudentEngine(), helper=FakeHelperEngine(
         HelperDecision(decision="APPROVE", response="ok", quality_score=0.9, reason="ok", learnable=True)
     ))
@@ -440,7 +460,8 @@ def test_fastapi_routes_websocket_and_privacy(tmp_path: Path) -> None:
 
         r_stats = client.get("/stats")
         assert r_stats.status_code == 200
-        assert r_stats.json()["training_pairs"] == 15
+        assert r_stats.json()["training_pairs"] == 0
+        assert r_stats.json()["vocab_size"] == 0
 
         # Invalid & reserved session IDs rejected
         assert client.get("/api/history?session_id=starter_seed").status_code == 400
@@ -470,7 +491,7 @@ def test_fastapi_routes_websocket_and_privacy(tmp_path: Path) -> None:
                     break
             assert got_err
 
-            ws.send_json({"type": "chat", "request_id": "req1", "message": "who are you", "opt_in_learn": True})
+            ws.send_json({"type": "chat", "request_id": "req1", "message": "hello tiny robot friend", "opt_in_learn": True})
             reply = None
             for _ in range(4):
                 msg = ws.receive_json()
@@ -482,6 +503,7 @@ def test_fastapi_routes_websocket_and_privacy(tmp_path: Path) -> None:
             assert reply["badge"] == "STUDENT"
             assert reply["learned_label"] == "Learned ✓"
             assert "id" not in reply  # no internal DB IDs leaked
+            assert client.get("/stats").json()["vocab_size"] >= 4
 
         # History is strictly scoped to sess_alpha_1234
         hist_a = client.get("/api/history?session_id=sess_alpha_1234").json()["messages"]

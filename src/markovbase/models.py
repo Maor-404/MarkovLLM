@@ -632,20 +632,8 @@ class StudentEngine:
             return False
 
     def _build_student_prompt(self, safe_user: str) -> str:
-        """Build a compact User:/Assistant: prompt with optional few-shot priming for base LMs."""
-        parts: List[str] = []
-        n_shots = max(0, min(int(self.config.student_few_shot_examples), 4))
-        if n_shots > 0:
-            # Compact fixed identity/chat examples so a non-instruct base LM stays in character
-            shots = (
-                ("hi", "Hey there! I'm MarkovBase, a tiny chatbot with a surprisingly big memory."),
-                ("who are you", "I'm MarkovBase, also known as GlorifiedMarkov!"),
-                ("tell me a joke", "Why did the Markov chain break up with its planner? It only cared about what happened right before!"),
-            )[:n_shots]
-            for u_ex, a_ex in shots:
-                parts.append(f"User: {u_ex}\nAssistant: {a_ex}")
-        parts.append(f"User: {safe_user}\nAssistant:")
-        return "\n".join(parts)
+        """Build a clean User:/Assistant: prompt with zero pre-written Q&A examples."""
+        return f"User: {safe_user}\nAssistant:"
 
     def generate(self, user_message: str) -> Tuple[str, bool, str]:
         """Generate a candidate reply using `User: ...\nAssistant:` format."""

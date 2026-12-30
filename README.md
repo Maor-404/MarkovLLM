@@ -42,8 +42,8 @@ FastAPI Backend (~100 concurrent WS, security headers)
 
 Grounded in classic Markov chatterbot engineering (**MegaHAL**, **Automaton2000**, **Baeldung**) and continual LoRA research:
 
-1. **Blank-slate or seeded babble (`MARKOVBASE_SEED_MODE=starter|minimal|empty`):**
-   - Start with `empty` (`0` words!) for pure gibberish-from-scratch until visitors teach it to talk, `minimal` (`3` pairs), or `starter` (`15` pairs, default for schema spec).
+1. **100% blank slate (`0` pre-loaded Q&A, `0` words, `0` few-shot prompts):**
+   - Starts completely empty and speaks `"0 words learned yet"` until humans send real messages and teach it manually.
 2. **MegaHAL-style rare-keyword seeding:**
    - On novel messages, picks the **lowest-frequency** shared content word in the visitor's message (highest information content) instead of common stopwords.
 3. **Bidirectional forward + backward walk:**
@@ -53,7 +53,7 @@ Grounded in classic Markov chatterbot engineering (**MegaHAL**, **Automaton2000*
    - Softly boosts `__bos__` / `__eos__` probabilities near the length cap while suppressing premature stops below 3 transitions.
 5. **Dual-track safe learning:**
    - Screened, opted-in visitor messages (no URLs, HTML/script tags, spam, or prompt injection) update **`markov_transitions`** live (`Learned ✓`, growing `Vocab Size` immediately!).
-   - Neural **Micro-LoRA** `training_buffer` stays high quality: only `starter_seed` + Helper-approved `STUDENT_LM` replies (`quality_score ≥ 0.85`), mixed with experience replay to prevent catastrophic forgetting.
+   - Neural **Micro-LoRA** `training_buffer` stays high quality: only Helper-approved `STUDENT_LM` replies (`quality_score ≥ 0.85`), mixed with experience replay to prevent catastrophic forgetting.
    - Optional Helper `REPLACE` fallbacks **never** overwrite Student memory by default (`allow_helper_distillation=False`).
 
 ## SQLite Schema (`markovbase.sqlite3`)
@@ -65,7 +65,7 @@ Configured with `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA bus
 - `training_buffer`: `(id, chat_id FK, user_text, assistant_text, quality_score, moderation_status, training_status, source, created_at, trained_at)`
 - `runtime_metadata`: `(key PK, value, updated_at)`
 
-Idempotently seeded with 15 friendly starter Q&A pairs (`source='starter_seed'`).
+Starts completely empty (`0` Q&A pairs, `0` Markov words) so the AI learns 100% manually from visitors.
 
 ## Repository Structure
 

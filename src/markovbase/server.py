@@ -192,14 +192,7 @@ def create_app(
     cfg = config or MarkovBaseConfig()
     database = db or MarkovDatabase(cfg.db_path)
     if seed_on_startup:
-        from .config import STARTER_SEED_PAIRS
-
-        if cfg.seed_mode == "empty":
-            database.seed_starter_pairs([])
-        elif cfg.seed_mode == "minimal":
-            database.seed_starter_pairs(STARTER_SEED_PAIRS[:3])
-        else:
-            database.seed_starter_pairs()
+        database.seed_starter_pairs()
 
     mk_engine = markov or MarkovEngine(
         database,

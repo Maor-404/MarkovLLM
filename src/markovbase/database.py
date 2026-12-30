@@ -171,9 +171,9 @@ class MarkovDatabase:
     def seed_starter_pairs(
         self, pairs: Optional[Sequence[Tuple[str, str]]] = None
     ) -> int:
-        """Idempotently seed the 15 friendly Q&A pairs and their Markov transitions.
+        """Idempotently seed optional Q&A pairs (empty / 0 pairs by default for manual learning).
 
-        Returns the number of newly inserted pairs (0 if already seeded).
+        Returns the number of newly inserted pairs (0 when blank-slate or already seeded).
         """
         seed_pairs = list(pairs if pairs is not None else STARTER_SEED_PAIRS)
         inserted = 0

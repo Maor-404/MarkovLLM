@@ -177,7 +177,7 @@ Welcome to **MarkovBase**, a free-to-access, public multi-user experimental chat
 4. Config & Memory Budgets
 5. Helper AI Loading (4-bit check + fallback)
 6. Student Base LM + LoRA Loading
-7. SQLite Init + Idempotent 15-pair Seed
+7. SQLite Init (Blank Slate — 0 Q&A, manual learning only)
 8. Markov Engine (prompt-conditioned)
 9. Student & Helper Inference + Structured JSON Validation
 10. Hybrid Router & Learning/Micro-LoRA Pipeline
@@ -240,17 +240,17 @@ print(f"bitsandbytes installed: {importlib.util.find_spec('bitsandbytes') is not
     cell_4 = cell_4 + "\n\n# Security Guardrails (HMAC IP hashing, rate limits, prompt-injection defense)\n" + sec_code
 
     cell_7 = (
-        "# Cell 7: SQLite Init (WAL + FK + Single Writer Lock) + Idempotent 15-pair Seed\n"
+        "# Cell 7: SQLite Init (WAL + FK + Single Writer Lock — Blank Slate, 0 Q&A)\n"
         + db_code
         + "\n\n"
         + "DB = MarkovDatabase(CONFIG.db_path)\n"
         + "_seeded_now = DB.seed_starter_pairs()\n"
-        + "print(f'SQLite initialized at {CONFIG.db_path} (newly seeded: {_seeded_now})')\n"
+        + "print(f'SQLite initialized at {CONFIG.db_path} (pre-loaded Q&A: {_seeded_now} — blank slate!)')\n"
         + "print('Public DB stats:', DB.get_public_stats())\n"
     )
 
     cell_8 = (
-        "# Cell 8: Markov Engine (prompt-conditioned bigram/trigram CPU fast-path)\n"
+        "# Cell 8: Markov Engine (MegaHAL bidirectional, blank-slate manual learning)\n"
         + markov_code
         + "\n\n"
         + "MARKOV_ENGINE = MarkovEngine(\n"
@@ -260,8 +260,8 @@ print(f"bitsandbytes installed: {importlib.util.find_spec('bitsandbytes') is not
         + "    max_tokens=CONFIG.markov_max_tokens,\n"
         + "    max_chars=CONFIG.max_reply_chars,\n"
         + ")\n"
-        + "_mk_probe = MARKOV_ENGINE.generate('who are you')\n"
-        + "print(f'Markov probe accepted={_mk_probe.accepted} conf={_mk_probe.confidence} text={_mk_probe.text!r}')\n"
+        + "_mk_probe = MARKOV_ENGINE.babble('hello')\n"
+        + "print(f'Markov blank-slate check vocab={DB.get_public_stats()[\"vocab_size\"]} reply={_mk_probe.text!r}')\n"
     )
 
     cell_10 = (
@@ -297,7 +297,7 @@ print(f"bitsandbytes installed: {importlib.util.find_spec('bitsandbytes') is not
         "print(f'Loaded retro frontend ({len(FRONTEND_HTML):,} bytes) into FastAPI APP.')\n"
     )
 
-    cell_13 = """# Cell 13: Integration Self-Tests (PASS / FAIL report)
+    cell_13 = """# Cell 13: Integration Self-Tests (PASS / FAIL report — uses isolated temp DB so live DB stays 0 words!)
 import asyncio
 import sqlite3
 import tempfile
@@ -314,25 +314,30 @@ def run_integration_self_tests():
         except Exception as exc:
             results.append(("FAIL", name, f"{type(exc).__name__}: {exc}"))
 
-    def test_db_wal_seed():
+    def test_db_wal_blank_slate():
         with tempfile.TemporaryDirectory() as td:
             tdb = MarkovDatabase(Path(td) / "t.sqlite3")
-            n1 = tdb.seed_starter_pairs()
-            n2 = tdb.seed_starter_pairs()
-            assert n1 == 15 and n2 == 0
+            n0 = tdb.seed_starter_pairs()
+            assert n0 == 0 and tdb.get_public_stats()["vocab_size"] == 0
+            assert tdb.get_public_stats()["training_pairs"] == 0
             conn = sqlite3.connect(str(tdb.db_path))
             mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
             conn.close()
             tdb.close()
             assert mode.lower() == "wal"
-            return f"mode={mode}, seeded={n1}, idempotent_reseed={n2}"
+            return f"mode={mode}, preloaded_qa={n0}, vocab=0"
 
-    def test_markov():
-        r = MARKOV_ENGINE.generate("who are you")
-        assert r.accepted and r.confidence >= 0.65 and r.transitions >= 3
-        miss = MARKOV_ENGINE.generate("noncommutative operator algebra manifold curvature")
-        assert not miss.accepted
-        return f"hit_conf={r.confidence}, miss_conf={miss.confidence}"
+    def test_markov_manual_learning():
+        with tempfile.TemporaryDirectory() as td:
+            tdb = MarkovDatabase(Path(td) / "m.sqlite3")
+            tmk = MarkovEngine(tdb)
+            empty = tmk.babble("hello")
+            assert "0 words learned" in empty.text
+            tdb.add_markov_transitions("purple dragons love crispy waffles")
+            bab = tmk.babble("tell me about dragons")
+            assert bab.matched_prompt == "dragons" and "dragon" in bab.text.lower()
+            tdb.close()
+            return f"blank_slate->learned_babble={bab.text!r}"
 
     def test_security_rl():
         assert not is_valid_session_id("starter_seed")
@@ -354,35 +359,39 @@ def run_integration_self_tests():
         assert masked == [-100, -100, -100, 4, 5]
         return "schema+safety+mask verified"
 
-    def test_http_and_ws():
-        with TestClient(APP) as client:
-            assert client.get("/").status_code == 200
-            assert "#1F1F1F" in client.get("/").text
-            assert client.get("/health").json()["status"] == "ok"
-            assert client.get("/stats").json()["training_pairs"] >= 15
-            assert client.get("/api/history?session_id=starter_seed").status_code == 400
-            with client.websocket_connect("/ws?session_id=sess_selftest_01") as ws:
-                w = ws.receive_json()
-                assert w["type"] == "welcome"
-                ws.send_json({"type": "ping"})
-                assert any(ws.receive_json().get("type") == "pong" for _ in range(3))
-                ws.send_json({"type": "chat", "request_id": "t1", "message": "tell me a joke", "opt_in_learn": True})
-                rep = None
-                for _ in range(4):
-                    m = ws.receive_json()
-                    if m.get("type") == "reply":
-                        rep = m
-                        break
-                assert rep is not None and rep["responder"] == "STUDENT_MARKOV" and rep["learned_label"] == "Learned ✓"
-                bab = MARKOV_ENGINE.babble("tell me about markov")
-                assert bab.text
-        return "HTTP+WS+Markov+MegaHAL babble verified"
+    def test_http_and_ws_isolated():
+        with tempfile.TemporaryDirectory() as td:
+            tcfg = MarkovBaseConfig(db_path=Path(td) / "ws.sqlite3", adapter_dir=Path(td) / "ad", gpu_profile=GPU_PROFILE)
+            tapp = create_app(config=tcfg, html_content=FRONTEND_HTML)
+            with TestClient(tapp) as client:
+                assert client.get("/").status_code == 200
+                assert "#1F1F1F" in client.get("/").text
+                assert client.get("/health").json()["status"] == "ok"
+                assert client.get("/stats").json()["training_pairs"] == 0
+                assert client.get("/stats").json()["vocab_size"] == 0
+                assert client.get("/api/history?session_id=starter_seed").status_code == 400
+                with client.websocket_connect("/ws?session_id=sess_selftest_01") as ws:
+                    w = ws.receive_json()
+                    assert w["type"] == "welcome"
+                    ws.send_json({"type": "ping"})
+                    assert any(ws.receive_json().get("type") == "pong" for _ in range(3))
+                    ws.send_json({"type": "chat", "request_id": "t1", "message": "hello tiny robot friend", "opt_in_learn": True})
+                    rep = None
+                    for _ in range(4):
+                        m = ws.receive_json()
+                        if m.get("type") == "reply":
+                            rep = m
+                            break
+                    assert rep is not None and rep["responder"] == "STUDENT_MARKOV" and rep["learned_label"] == "Learned ✓"
+                    assert client.get("/stats").json()["vocab_size"] >= 4
+            tapp.state.db.close()
+        return "isolated blank-slate HTTP+WS+manual learn verified"
 
-    check("SQLite WAL + FK + Idempotent 15-pair Seed", test_db_wal_seed)
-    check("Prompt-Conditioned Markov Engine", test_markov)
+    check("SQLite WAL + FK + Blank Slate (0 Q&A)", test_db_wal_blank_slate)
+    check("Manual Markov Learning & MegaHAL Babble", test_markov_manual_learning)
     check("Security, HMAC IP Hash & Rate Limits", test_security_rl)
     check("Helper JSON Validation & LoRA Loss Mask", test_json_and_mask)
-    check("FastAPI Routes + WebSocket Protocol", test_http_and_ws)
+    check("FastAPI Routes + Isolated WebSocket Manual Learn", test_http_and_ws_isolated)
 
     print("\\n=== MarkovBase Integration Self-Test Report ===")
     passed = 0
@@ -390,7 +399,7 @@ def run_integration_self_tests():
         print(f"[{status}] {name} — {detail}")
         if status == "PASS":
             passed += 1
-    print(f"Summary: {passed}/{len(results)} passed.")
+    print(f"Summary: {passed}/{len(results)} passed | Live DB vocab={DB.get_public_stats()['vocab_size']}.")
     if passed != len(results):
         raise RuntimeError(f"{len(results) - passed} self-test(s) failed!")
 

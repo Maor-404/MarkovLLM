@@ -16,69 +16,8 @@ except ImportError:  # pragma: no cover - CPU/test environments without torch
 
 SCHEMA_VERSION = "1.0.0"
 
-# Exact 15 friendly starter Q&A pairs for idempotent DB seeding
-STARTER_SEED_PAIRS: List[Tuple[str, str]] = [
-    (
-        "hello",
-        "Hey there! I'm MarkovBase, a tiny chatbot with a surprisingly big memory. How can I help today?",
-    ),
-    (
-        "hi there",
-        "Hi! Welcome to MarkovBase. Chat with me, ask a question, or help teach my memory new tricks!",
-    ),
-    (
-        "who are you",
-        "I'm MarkovBase, also known as GlorifiedMarkov! I blend a fast Markov chain with a tiny neural language model supervised by a helper AI.",
-    ),
-    (
-        "what is markovbase",
-        "MarkovBase is an experimental public chatbot that starts small, remembers approved replies in SQLite, and gradually improves through LoRA fine-tuning.",
-    ),
-    (
-        "how do you work",
-        "First my prompt-conditioned Markov chain checks for a good memory match on CPU. If it's unsure, my tiny base model tries, and a quantized Qwen Helper AI steps in when needed.",
-    ),
-    (
-        "what is a markov chain",
-        "A Markov chain predicts the next word using only the last one or two words! It's fast, quirky, and surprisingly expressive when seeded with good conversations.",
-    ),
-    (
-        "tell me a joke",
-        "Why did the Markov chain break up with its planner? Because it only cared about what happened right before!",
-    ),
-    (
-        "tell me another joke",
-        "Why do tiny language models love snacks? Because they always run out of context bytes!",
-    ),
-    (
-        "what is ai",
-        "Artificial intelligence is software that learns patterns from data to do tasks like language, vision, and reasoning—sometimes with just a tiny model and clever memory.",
-    ),
-    (
-        "what is lora",
-        "LoRA stands for Low-Rank Adaptation. Instead of updating every weight in a neural net, it trains tiny adapter matrices so I can learn cheaply right inside a single GPU.",
-    ),
-    (
-        "can i teach you",
-        "Yes! Leave the learning toggle on in the footer. When you send a safe, helpful message and our Helper AI approves the reply at 0.85 or higher, I learn from it.",
-    ),
-    (
-        "are my messages private",
-        "Other visitors never see your chat history, and we don't store raw IPs. Still, avoid sharing secrets because opted-in, approved replies help improve shared memory.",
-    ),
-    (
-        "how are you",
-        "Running smoothly on warm memory tables and small gradients! How is your day going?",
-    ),
-    (
-        "thank you",
-        "You're very welcome! Thanks for chatting with MarkovBase and keeping the feedback loop friendly.",
-    ),
-    (
-        "goodbye",
-        "Bye for now! Come back anytime to see what MarkovBase has learned.",
-    ),
-]
+# Blank slate by default: NO pre-seeded Q&A pairs. MarkovBase learns 100% manually from visitors.
+STARTER_SEED_PAIRS: List[Tuple[str, str]] = []
 
 
 @dataclass
@@ -309,8 +248,8 @@ class MarkovBaseConfig:
         default_factory=lambda: os.getenv("MARKOVBASE_MODE", "markov_first").strip().lower()
     )  # "markov_first" | "pure_markov"
     seed_mode: str = field(
-        default_factory=lambda: os.getenv("MARKOVBASE_SEED_MODE", "starter").strip().lower()
-    )  # "starter" (15 pairs) | "minimal" (3 pairs) | "empty" (0 pairs - pure blank slate)
+        default_factory=lambda: os.getenv("MARKOVBASE_SEED_MODE", "empty").strip().lower()
+    )  # Always starts blank (0 pre-loaded Q&A); learns 100% manually from visitors
     markov_confidence_threshold: float = 0.65
     markov_min_transitions: int = 3
     markov_max_tokens: int = 50
@@ -335,7 +274,7 @@ class MarkovBaseConfig:
     enable_helper_ai: bool = field(
         default_factory=lambda: os.getenv("MARKOVBASE_ENABLE_HELPER", "1") == "1"
     )
-    student_few_shot_examples: int = 3
+    student_few_shot_examples: int = 0
     lora_r: int = 8
     lora_alpha: int = 16
     lora_dropout: float = 0.05

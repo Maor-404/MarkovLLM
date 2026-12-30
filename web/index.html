@@ -1085,13 +1085,12 @@
         <span>1 msg / 5s · 500 char max</span>
       </div>
 
-      <div class="prompt-chips" role="group" aria-label="Suggested starter prompts">
-        <span class="chips-label">Try:</span>
-        <button type="button" class="chip-btn" data-prompt="Who are you?">Who are you?</button>
-        <button type="button" class="chip-btn" data-prompt="What is a markov chain?">What is a markov chain?</button>
-        <button type="button" class="chip-btn" data-prompt="Tell me a joke">Tell me a joke</button>
-        <button type="button" class="chip-btn" data-prompt="How do you work?">How do you work?</button>
-        <button type="button" class="chip-btn" data-prompt="Can I teach you?">Can I teach you?</button>
+      <div class="prompt-chips" role="group" aria-label="Sample phrases to teach">
+        <span class="chips-label">Teach:</span>
+        <button type="button" class="chip-btn" data-prompt="hello friend">hello friend</button>
+        <button type="button" class="chip-btn" data-prompt="tiny bots learn from humans">tiny bots learn from humans</button>
+        <button type="button" class="chip-btn" data-prompt="cats love sunny naps">cats love sunny naps</button>
+        <button type="button" class="chip-btn" data-prompt="purple dragons eat waffles">purple dragons eat waffles</button>
       </div>
 
       <div class="chat-frame">
@@ -1100,9 +1099,9 @@
           <div id="welcome-card" class="welcome-card">
             <h2>&gt; BOOT: MarkovBase (GlorifiedMarkov)</h2>
             <p>
-              The chatbot is the <strong>[STUDENT]</strong>: a MegaHAL-inspired bidirectional Markov chain
-              on CPU (plus an optional tiny base LM + LoRA on GPU). At first it babbles quirky gibberish from
-              tiny memory—and learns real words and phrasing as visitors talk to it!
+              <strong>Blank slate: 0 pre-loaded Q&amp;A.</strong> The chatbot is the <strong>[STUDENT]</strong>:
+              a MegaHAL-inspired bidirectional Markov chain on CPU (plus an optional tiny base LM + LoRA on GPU).
+              Every word it knows comes manually from visitors talking to it!
             </p>
             <p>
               User messages show <strong>Learned ✓</strong> only when actually saved to SQLite
