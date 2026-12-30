@@ -1827,10 +1827,11 @@
         }
       });
 
-      // Boot
+      // Boot (connect WebSocket immediately so a slow /api/history never blocks ONLINE status)
       updateCharCounter();
       pollStatsFallback();
-      loadHistory().finally(connectWS);
+      connectWS();
+      loadHistory();
       setInterval(() => {
         if (!ws || ws.readyState !== WebSocket.OPEN) pollStatsFallback();
       }, 10000);

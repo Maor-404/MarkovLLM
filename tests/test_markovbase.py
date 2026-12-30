@@ -651,3 +651,135 @@ def test_100_concurrent_websocket_clients(tmp_path: Path) -> None:
                     ws.__exit__(None, None, None)
                 except Exception:
                     pass
+
+
+def test_tunnel_parsers_http2_and_autofallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify TunnelManager URL parsers, HTTP/2 cloudflared args, registration check, and auto-failover."""
+    import io
+    import markovbase.tunnel as tun
+
+    # 1. URL parsers reject docs/admin/api URLs and match real quick-tunnel URLs
+    assert tun.TRYCLOUDFLARE_RE.search("https://api.trycloudflare.com/tunnel") is None
+    assert tun.TRYCLOUDFLARE_RE.search("https://www.trycloudflare.com/") is None
+    cf_match = tun.TRYCLOUDFLARE_RE.search("Your quick tunnel: https://happy-otter-wave.trycloudflare.com")
+    assert cf_match is not None and cf_match.group(0) == "https://happy-otter-wave.trycloudflare.com"
+
+    assert tun.parse_pinggy_line("Visit https://pinggy.io for Pro") is None
+    assert tun.parse_pinggy_line("https://dashboard.pinggy.io/") is None
+    assert tun.parse_pinggy_line("https://uljtt-30-47-152-61.run.pinggy-free.link") == (
+        "https://uljtt-30-47-152-61.run.pinggy-free.link"
+    )
+    assert tun.parse_pinggy_line("http/https: https://abc123.a.pinggy.link") == "https://abc123.a.pinggy.link"
+
+    assert tun.parse_localhost_run_line("Follow https://admin.localhost.run/ to manage") is None
+    lhr_json = json.dumps({
+        "type": "run.localhost.tunnel.registered",
+        "data": {
+            "address": "xyz99.app.lhr.life",
+            "message": "https://xyz99.app.lhr.life (manage at https://admin.localhost.run/)",
+        },
+    })
+    assert tun.parse_localhost_run_line(lhr_json) == "https://xyz99.app.lhr.life"
+
+    # 2. cloudflared command forces --protocol http2 --edge-ip-version 4 and fails without registration
+    captured_cmds = []
+
+    class _FakeProc:
+        def __init__(self, lines, exit_code=1):
+            self.stdout = io.StringIO("\n".join(lines) + "\n")
+            self._exit_code = exit_code
+
+        def poll(self):
+            return self._exit_code
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=5):
+            return self._exit_code
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(tun, "ensure_cloudflared_binary", lambda: "/usr/bin/cloudflared")
+    monkeypatch.setattr(tun.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def _fake_popen_unregistered(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        return _FakeProc(["https://unreg-tunnel-test.trycloudflare.com", "ERR failed to dial edge"], exit_code=1)
+
+    monkeypatch.setattr(tun.subprocess, "Popen", _fake_popen_unregistered)
+    tm = tun.TunnelManager(port=8000)
+    info = tm._start_cloudflared(timeout_sec=5.0, verify_public=False)
+    assert info.public_url is None
+    assert "never registered" in info.error
+    assert "--protocol" in captured_cmds[0] and "http2" in captured_cmds[0]
+    assert "--edge-ip-version" in captured_cmds[0] and "4" in captured_cmds[0]
+
+    # 3. auto mode falls back cleanly from broken cloudflared -> verified pinggy
+    monkeypatch.setattr(tun, "probe_public_url", lambda url, **kwargs: (True, "HTTP 200 ok"))
+
+    def _fake_popen_fallback(cmd, **kwargs):
+        if "cloudflared" in cmd[0]:
+            return _FakeProc(["ERR failed to request quick tunnel"], exit_code=1)
+        return _FakeProc(["https://demo-123.run.pinggy-free.link"], exit_code=None)
+
+    monkeypatch.setattr(tun.subprocess, "Popen", _fake_popen_fallback)
+    auto_info = tm.start(timeout_sec=5.0, provider="auto", verify_public=True)
+    assert auto_info.provider == "pinggy"
+    assert auto_info.public_url == "https://demo-123.run.pinggy-free.link"
+    assert auto_info.verified is True
+    assert len(auto_info.attempts) == 2
+    assert auto_info.attempts[0].startswith("cloudflared: FAILED")
+    assert auto_info.attempts[1].startswith("pinggy: ok")
+    tm.stop()
+
+    # 4. explicit provider="pinggy" skips cloudflared entirely
+    seen_providers = []
+
+    def _fake_popen_pinggy_only(cmd, **kwargs):
+        seen_providers.append(cmd[0])
+        return _FakeProc(["https://direct-456.run.pinggy-free.link"], exit_code=None)
+
+    monkeypatch.setattr(tun.subprocess, "Popen", _fake_popen_pinggy_only)
+    direct = tm.start(timeout_sec=5.0, provider="pinggy", verify_public=True)
+    assert direct.provider == "pinggy"
+    assert all("cloudflared" not in p for p in seen_providers)
+    tm.stop()
+
+
+def test_tunnel_probe_public_url_real_http() -> None:
+    """Verify probe_public_url accepts HTTP 200 status=ok and rejects 502 Bad Gateway."""
+    import http.server
+    import threading
+    import markovbase.tunnel as tun
+
+    status_box = [200]
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            code = status_box[0]
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            body = b'{"status":"ok"}' if code == 200 else b'{"error":"bad gateway"}'
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ok, detail = tun.probe_public_url(f"http://127.0.0.1:{port}", retries=1, timeout_sec=3.0)
+        assert ok is True and "200" in detail
+
+        status_box[0] = 502
+        ok_bad, detail_bad = tun.probe_public_url(f"http://127.0.0.1:{port}", retries=1, timeout_sec=3.0)
+        assert ok_bad is False and "502" in detail_bad
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

@@ -17,7 +17,9 @@ An optional quantized **Qwen Helper AI** acts strictly as a **safety bouncer & r
      - **L4 24 GB:** `Qwen/Qwen3-8B` (4-bit NF4) / `Qwen/Qwen2.5-7B-Instruct`. Never forces FP8.
      - **T4 16 GB:** `Qwen/Qwen3-4B` (4-bit NF4) / `Qwen/Qwen2.5-3B-Instruct`.
      - **CPU-only:** Safe degraded mode with live Markov fast-path & full Web UI.
-3. Run Cells **1 → 14** in order. Cell 14 prints your free public `cloudflared` Quick Tunnel URL (with optional `NGROK_AUTHTOKEN` secret fallback for `pyngrok`).
+3. Run Cells **1 → 14** in order. Cell 14 verifies local `/health` and opens a free public HTTPS/WebSocket tunnel with automatic failover:
+   `cloudflared` (HTTP/2 + IPv4) → `pinggy` (`free.pinggy.io:443`, no account/install) → `localhost.run` (no account/install) → `pyngrok` (optional `NGROK_AUTHTOKEN` secret).
+   If Cloudflare is blocked in your browser/ISP, set `MARKOVBASE_TUNNEL_PROVIDER=pinggy` (or `localhost_run`) or run `switch_tunnel("pinggy")` inside Colab without losing state.
 
 ## Architecture
 
@@ -31,7 +33,7 @@ FastAPI Backend (~100 concurrent WS, security headers)
        ├── 2. [CPU Fast-Path] [STUDENT] Prompt-Conditioned Markov Chain (bypasses GPU lock!)
        │         └─ accepted if confidence ≥ 0.65, ≥ 3 transitions, non-repetitive, < 400 chars
        └── 3. Bounded Single GPU Queue (live position updates over WS)
-                 ├─ [STUDENT] Tiny Base LM + LoRA (BF16/FP16, compact 3-shot priming)
+                 ├─ [STUDENT] Tiny Base LM + LoRA (BF16/FP16, bare User:/Assistant: prompt)
                  ├─ [HELPER AI] Optional Safety Bouncer (APPROVE-biased; fallback ONLY on failure/safety)
                  └─ Learning Gate (opt-in ∧ Helper APPROVES Student reply ∧ score ≥ 0.85)
                        ├─ Immediate SQLite markov_transitions + training_buffer update ("Learned ✓")
@@ -91,7 +93,7 @@ Starts completely empty (`0` Q&A pairs, `0` Markov words) so the AI learns 100% 
 │       ├── security.py          # Validation, HMAC IP hashing, rate limits, injection defense
 │       ├── server.py            # FastAPI backend & WebSocket manager
 │       ├── tui.py               # Owner-only dark TUI (visitors, every chat, Qwen spotlight)
-│       └── tunnel.py            # cloudflared Quick Tunnel + pyngrok fallback
+│       └── tunnel.py            # cloudflared HTTP/2 + pinggy + localhost.run + pyngrok fallback
 ├── web/
 │   └── index.html               # Minimalist #1F1F1F retro frontend (zero external CDN deps)
 └── tests/

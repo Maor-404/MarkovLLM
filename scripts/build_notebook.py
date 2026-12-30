@@ -167,7 +167,7 @@ def build_notebook() -> dict:
 Welcome to **MarkovBase**, a free-to-access, public multi-user experimental chatbot (`~100` concurrent WebSocket visitors) where **the Student IS the chatbot**:
 
 1. **Prompt-Conditioned Markov Chain (CPU fast-path):** SQLite bigram/trigram table with exact & token-overlap similarity matching, weighted sampling, punctuation/length stop rules, and anti-repetition. Never blocks on the GPU lock!
-2. **Tiny Pretrained Base Causal LM + LoRA (`Student` — Primary Neural Bot):** Non-instruct base model (`Qwen/Qwen2.5-0.5B` or `Qwen2.5-1.5B` on 80 GB) in BF16 (FP16 fallback) with compact 3-shot `User:/Assistant:` priming and dynamic LoRA (`r=8`, `alpha=16`, `dropout=0.05`) updated via Micro-LoRA every 16 newly approved Student pairs (user tokens masked from loss, replay buffer, rollback on failure).
+2. **Tiny Pretrained Base Causal LM + LoRA (`Student` — Primary Neural Bot):** Non-instruct base model (`Qwen/Qwen2.5-0.5B` or `Qwen2.5-1.5B` on 80 GB) in BF16 (FP16 fallback) with a bare `User:/Assistant:` prompt (0 pre-loaded Q&A, 0 few-shot examples) and dynamic LoRA (`r=8`, `alpha=16`, `dropout=0.05`) updated via Micro-LoRA every 16 newly approved Student pairs (user tokens masked from loss, replay buffer, rollback on failure).
 3. **Optional Quantized Qwen Helper AI (`Safety Bouncer & Rare Fallback — NEVER the primary bot`):** Primary candidate `Qwen/Qwen4-35B-A3B` in 4-bit NF4 (**A100 80 GB only**, after compatibility check); auto-fallback to 4-bit `Qwen3-14B` / `Qwen3-8B` / `Qwen3-4B` / `Qwen2.5-*-Instruct` on A100 40 GB, L4 24 GB, and T4 16 GB. Never forces FP8 on 24/40 GB GPUs. Strongly biased to **`APPROVE`** valid quirky Student replies instead of replacing them, and by default (`allow_helper_distillation=False`) its `REPLACE` fallback replies are **never** written into Markov/LoRA memory. Set `MARKOVBASE_ENABLE_HELPER=0` to run pure Student mode without loading any Helper AI.
 
 ### Notebook Cell Order (Self-Contained — No Repo Clone Required)
@@ -184,7 +184,7 @@ Welcome to **MarkovBase**, a free-to-access, public multi-user experimental chat
 11. FastAPI Backend + Bounded GPU Queue + WebSockets
 12. `#1F1F1F` Retro Black Frontend HTML/JS
 13. Integration Self-Tests (`PASS`/`FAIL` report)
-14. Launch Uvicorn (non-blocking) + `cloudflared` Tunnel + Runtime Dashboard/Shutdown"""
+14. Launch Uvicorn (non-blocking) + Auto-Fallback Public Tunnel (`cloudflared` HTTP/2 → `pinggy` → `localhost.run` → `pyngrok`) + Live Dark TUI/Shutdown"""
 
     cell_2 = """# Cell 2: Install pinned dependencies (do NOT blindly upgrade Colab's prebuilt PyTorch/CUDA)
 import importlib.util
@@ -409,7 +409,8 @@ run_integration_self_tests()
     tui_code = _strip_local_imports((SRC / "tui.py").read_text(encoding="utf-8"))
 
     cell_14 = (
-        "# Cell 14: Launch Uvicorn (non-blocking) + cloudflared Quick Tunnel + Live Dark Owner TUI + Shutdown\n"
+        "# Cell 14: Launch Uvicorn (non-blocking) + Auto-Fallback Public Tunnel + Live Dark Owner TUI + Shutdown\n"
+        "import os\n"
         "import threading\n"
         "import time\n"
         "import uvicorn\n"
@@ -418,6 +419,21 @@ run_integration_self_tests()
         + "\n\n"
         + tui_code
         + """
+
+# Cleanly stop any prior server/tunnel if Cell 14 is re-run
+for _prev_name in ("LIVE_TUI", "TUNNEL"):
+    _prev = globals().get(_prev_name)
+    if _prev is not None:
+        try:
+            _prev.stop()
+        except Exception:
+            pass
+if globals().get("UVICORN_SERVER") is not None:
+    try:
+        UVICORN_SERVER.should_exit = True
+        time.sleep(0.6)
+    except Exception:
+        pass
 
 # Optional Colab Secrets lookup for pyngrok fallback (never hardcoded)
 _ngrok_token = CONFIG.ngrok_auth_token
@@ -428,25 +444,40 @@ if not _ngrok_token:
     except Exception:
         _ngrok_token = None
 
+# Optional override: "auto" | "cloudflared" | "pinggy" | "localhost_run" | "ngrok" | "local_only"
+TUNNEL_PROVIDER = os.getenv("MARKOVBASE_TUNNEL_PROVIDER", "auto")
+ACTIVE_PORT = find_free_port(CONFIG.port)
+if ACTIVE_PORT != CONFIG.port:
+    print(f"Note: port {CONFIG.port} was busy; using free port {ACTIVE_PORT} instead.")
+
+_server_exc = []
 UVICORN_CONFIG = uvicorn.Config(
     APP,
     host="127.0.0.1",
-    port=CONFIG.port,
+    port=ACTIVE_PORT,
     log_level="warning",
     ws_max_size=CONFIG.max_ws_payload_bytes,
 )
 UVICORN_SERVER = uvicorn.Server(UVICORN_CONFIG)
-SERVER_THREAD = threading.Thread(target=UVICORN_SERVER.run, daemon=True, name="markovbase-uvicorn")
+
+def _run_uvicorn():
+    try:
+        UVICORN_SERVER.run()
+    except Exception as exc:
+        _server_exc.append(exc)
+
+SERVER_THREAD = threading.Thread(target=_run_uvicorn, daemon=True, name="markovbase-uvicorn")
 SERVER_THREAD.start()
 
-# Wait until server binds
-for _ in range(50):
-    if UVICORN_SERVER.started:
-        break
-    time.sleep(0.1)
+_local_ok, _local_detail = wait_for_local_health(ACTIVE_PORT, timeout_sec=12.0)
+if not _local_ok or not SERVER_THREAD.is_alive():
+    raise RuntimeError(
+        f"Local FastAPI server failed health check on 127.0.0.1:{ACTIVE_PORT}: {_local_detail} "
+        f"(thread_alive={SERVER_THREAD.is_alive()}, exc={_server_exc})"
+    )
 
-TUNNEL = TunnelManager(port=CONFIG.port, ngrok_auth_token=_ngrok_token)
-TUNNEL_INFO = TUNNEL.start(timeout_sec=35.0)
+TUNNEL = TunnelManager(port=ACTIVE_PORT, ngrok_auth_token=_ngrok_token)
+TUNNEL_INFO = TUNNEL.start(timeout_sec=30.0, provider=TUNNEL_PROVIDER, verify_public=True)
 LIVE_TUI = LiveColabTUI(
     APP,
     public_url=TUNNEL_INFO.public_url,
@@ -486,23 +517,44 @@ def stop_live_tui():
     \"\"\"Pause the live-refreshing TUI thread without stopping the server.\"\"\"
     LIVE_TUI.stop()
 
+def switch_tunnel(provider: str = "pinggy", verify_public: bool = True):
+    \"\"\"Hot-swap the public tunnel ('cloudflared', 'pinggy', 'localhost_run', 'ngrok', or 'auto') with zero lost DB state.\"\"\"
+    global TUNNEL_INFO
+    TUNNEL_INFO = TUNNEL.start(timeout_sec=30.0, provider=provider, verify_public=verify_public)
+    LIVE_TUI.public_url = TUNNEL_INFO.public_url
+    LIVE_TUI.tunnel_provider = TUNNEL_INFO.provider
+    show_runtime_dashboard()
+    return TUNNEL_INFO
+
+def diagnose_tunnel():
+    \"\"\"Print full local /health, active tunnel status, provider attempts, and recent tunnel logs.\"\"\"
+    diag = TUNNEL.diagnose()
+    print(json.dumps(diag, indent=2))
+    return diag
+
 def show_runtime_dashboard():
     st = APP.state.router.build_public_stats(APP.state.ws_manager.active_count)
-    url = TUNNEL_INFO.public_url or f"http://127.0.0.1:{CONFIG.port}"
-    print("\\n" + "=" * 62)
+    url = TUNNEL_INFO.public_url or f"http://127.0.0.1:{ACTIVE_PORT}"
+    verified_label = "verified HTTP 200" if TUNNEL_INFO.verified else "unverified / local"
+    print("\\n" + "=" * 66)
     print("  MarkovBase (GlorifiedMarkov) is LIVE")
-    print("=" * 62)
-    print(f"  Public URL     : {url}  (provider: {TUNNEL_INFO.provider})")
+    print("=" * 66)
+    print(f"  Public URL     : {url}  (provider: {TUNNEL_INFO.provider}, {verified_label})")
+    if TUNNEL_INFO.warning:
+        print(f"  Provider Note  : {TUNNEL_INFO.warning}")
     if TUNNEL_INFO.error and not TUNNEL_INFO.public_url:
-        print(f"  Tunnel Note    : {TUNNEL_INFO.error}")
+        print(f"  Tunnel Error   : {TUNNEL_INFO.error}")
+    if TUNNEL_INFO.attempts:
+        print("  Tunnel Checks  : " + " | ".join(TUNNEL_INFO.attempts))
     print(f"  GPU Tier       : {st['gpu_tier']} | VRAM: {st['gpu_vram_used_gb']:.2f} / {st['gpu_vram_total_gb']:.1f} GB")
     print(f"  Student Model  : {st['student_model']}")
     print(f"  Helper Model   : {st['helper_model']}")
     print(f"  Vocab Size     : {st['vocab_size']} | Training Pairs: {st['training_pairs']}")
     print(f"  LoRA Steps     : {st['lora_steps']} | Last Loss: {st['last_loss']}")
     print(f"  Online Users   : {st['online_users']} | Queue: {st['queue_depth']}/{st['queue_capacity']}")
-    print("=" * 62)
-    print("  Helpers: show_tui() | show_ansi_tui() | start_live_tui() | stop_live_tui() | shutdown_markovbase()")
+    print("=" * 66)
+    print("  Cloudflare blocked on your browser/ISP? Run: switch_tunnel('pinggy') or switch_tunnel('localhost_run')")
+    print("  Helpers: switch_tunnel(...) | diagnose_tunnel() | show_tui() | start_live_tui() | shutdown_markovbase()")
 
 def shutdown_markovbase():
     print("Shutting down MarkovBase live TUI, tunnel & server...")
